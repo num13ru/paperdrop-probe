@@ -4,7 +4,8 @@
       "name": "PaperDrop Probe",
       "priority": 0,
       "items": [
-        { "name": "Run read-only checks", "action": "sh bin/run.sh" }
+        { "name": "Run read-only checks", "action": "sh bin/run.sh" },
+        { "name": "Test temporary monitor interface", "action": "sh bin/monitor.sh" }
       ]
     }
   ]

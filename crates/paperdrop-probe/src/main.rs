@@ -2,6 +2,8 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod monitor;
 #[cfg(any(target_os = "linux", test))]
 mod netlink;
 
@@ -14,7 +16,7 @@ enum Command {
     Report,
 }
 
-const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>";
+const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -27,6 +29,10 @@ fn main() -> ExitCode {
         Some(["system"]) => Command::System,
         Some(["wifi", "capabilities"]) => Command::WifiCapabilities,
         Some(["wifi", "interfaces"]) => Command::WifiInterfaces,
+        Some(["wifi", "monitor-test", directory]) => return run_monitor(directory, None),
+        Some(["wifi", "monitor-test", directory, transmitter]) => {
+            return run_monitor(directory, Some(transmitter));
+        }
         Some(["network", "ipv6"]) => Command::NetworkIpv6,
         Some(["network", "tun"]) => Command::NetworkTun,
         Some(["report"]) => Command::Report,
@@ -40,10 +46,26 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn run(command: Command) -> ExitCode {
+    write_report(&linux::run(command))
+}
+
+#[cfg(target_os = "linux")]
+fn run_monitor(directory: &str, transmitter: Option<&str>) -> ExitCode {
+    match monitor::run(std::path::Path::new(directory), transmitter) {
+        Ok(report) => write_report(&report),
+        Err(error) => {
+            eprintln!("Monitor test could not start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_report(report: &serde_json::Value) -> ExitCode {
     use std::io::{self, Write};
 
     let mut stdout = io::stdout().lock();
-    let result = serde_json::to_writer_pretty(&mut stdout, &linux::run(command))
+    let result = serde_json::to_writer_pretty(&mut stdout, report)
         .map_err(io::Error::other)
         .and_then(|()| stdout.write_all(b"\n"));
     if let Err(error) = result {
@@ -59,4 +81,9 @@ fn run(_: Command) -> ExitCode {
         "The diagnostics require a Linux kernel. Cross-compile for the Kindle or run on a Linux host."
     );
     ExitCode::FAILURE
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_monitor(_: &str, _: Option<&str>) -> ExitCode {
+    run(Command::Report)
 }

@@ -62,6 +62,8 @@ The fetch command sanitizes the inventory before saving it in `artifacts/hardwar
 
 Raw socket access depends on the process's privileges and network namespace. The AF_PACKET check opens a socket with protocol zero. The TUN check opens the existing node without creating an interface. The probe makes no wireless configuration changes and does not receive or transmit Wi-Fi frames. Monitor mode and subsequent active experiments require approval and a working recovery shell independent of Kindle Wi-Fi.
 
+The separate [Phase 0.5 monitor test](docs/research/pw6-monitor-test.md) documents staging, running, evidence collection, and recovery from a local Kindle terminal.
+
 ## Verify on the host
 
 ```sh
