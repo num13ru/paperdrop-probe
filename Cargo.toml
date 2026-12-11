@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/paperdrop-probe"]
+resolver = "3"

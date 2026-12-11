@@ -1,0 +1,11 @@
+{
+  "items": [
+    {
+      "name": "PaperDrop Probe",
+      "priority": 0,
+      "items": [
+        { "name": "Run read-only checks", "action": "sh bin/run.sh" }
+      ]
+    }
+  ]
+}
