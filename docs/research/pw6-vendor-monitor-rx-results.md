@@ -2,6 +2,20 @@
 
 ## Phase 0.8.1 readiness
 
+### Channel 6 repeat preflight, 2026-12-12
+
+**Read-only preflight passed.** The OpenWrt operator reported `PaperDrop-Lab` on channel 6 (2437 MHz) at 20 MHz. The Mac independently reported channel 6 at 20 MHz, 802.11n, and country `RU`. The Kindle reported an associated `wlan0` on channel 6 (2437 MHz), an available PHY channel, and regulatory domain `00`. Its `associated_bss_operation` width source confirmed 20 MHz using the cached operation data for the current association. The AP and both client readings agree on channel and width. [Kindle report](../../artifacts/hardware/vendor-rx.ufBxKU/report.json)
+
+| Readiness gate | Repeat preflight evidence |
+| --- | --- |
+| Target fingerprint and privileges | The target and WEXT declaration matched. The driver module SHA-256 was `bf1fac240009ac90057377642331791079f07dee0ef48844bdae5766cb9044eb`. The runner reported ARM32, effective UID 0, `CAP_NET_ADMIN`, `CAP_NET_RAW`, and a successful AF_PACKET socket open. [Kindle report](../../artifacts/hardware/vendor-rx.ufBxKU/report.json) |
+| Baseline and recovery state | The runner exited with status 0 and reported `baseline_complete=true`, an associated managed interface, no existing Radiotap netdev, and no pending recovery marker. [Run status](../../artifacts/hardware/vendor-rx.ufBxKU/status.txt) · [Sanitized baseline](../../artifacts/hardware/vendor-rx.ufBxKU/before.sanitized.txt) |
+| ARM32 request pair | The dry run serialized `MONITOR 1 6 20 0` and `MONITOR 0 6 20 0` for `wlan0` with WEXT `0x8bef`, a 32-byte `iwreq`, and 16 bytes of input excluding NUL. The report recorded `monitor_request_attempted=false` and `driver_request_submitted=false` for both dry runs. [Kindle report](../../artifacts/hardware/vendor-rx.ufBxKU/report.json) |
+
+**BLOCKED_BY_TEST_ENVIRONMENT for active testing.** The remaining gates are confirming both clients are on the intended lab WLAN, direct IPv4 peer reachability through the Kindle's `wlan0`, a local root terminal with physical restart access for recovery, and explicit approval. Live driver response, monitor registration, RX, and restoration remain untested. [Runbook](pw6-vendor-monitor-rx.md#single-active-run)
+
+### Earlier preflight on channel 36
+
 **BLOCKED_BY_TEST_ENVIRONMENT.** On 2026-12-12, the Kindle was associated on channel 36 (5180 MHz) with regulatory domain `00`. Neither its live interface nor its cached BSS established channel width. The Mac's connected `en0` reported channel 64 (5320 MHz), 160 MHz, 802.11ac and regulatory country `RU`. A common, locally permitted 20 MHz primary channel is still required. PaperPad's successful LAN connection establishes earlier IP connectivity. No active vendor monitor request was submitted. [Target report](../../artifacts/hardware/vendor-rx.h64eyU/report.json)
 
 The hardened runner was installed and independently read back over MTP. Verified build SHA-256 `2a0a9f375a83085b670cfbddddfbf3338606e9bc099fd8c7999909a2810eae34`. Run `vendor-rx.h64eyU` returned status 0, `monitor_request_attempted=false`, and `driver_request_submitted=false` for both dry-run requests. Seven host unit tests, host and ARMv7 Clippy, and static ARMv7 ELF verification passed using the installed Rust and LLVM tools. The pinned Nix shell could not be realized from the available cache. [Run status](../../artifacts/hardware/vendor-rx.h64eyU/status.txt)
