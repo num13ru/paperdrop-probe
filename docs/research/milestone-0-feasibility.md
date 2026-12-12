@@ -32,3 +32,5 @@ The reviewed implementations require monitor reception with timing metadata, man
 The operator confirmed the on-device terminal was running as UID 0, invoked the monitor launcher there and used MTP to return evidence. The test stopped on the first creation failure. No channel change, capture, or transmission experiment followed. [Phase 0.5 report and recovery procedure](pw6-monitor-test.md)
 
 The tested stock monitor path cannot supply the interface that `filin` and OWL need. Any future investigation of a different path would require new evidence and a separately scoped test. Keep Milestone 1 pending the decision gates in the [milestone plan](<../Milestone 0 — Kindle PW6 Native AirDrop Hardware Feasibility.md>).
+
+Phase 0.6 confirmed a separate firmware-dependent Radiotap receive path in the installed vendor module. Its passive operation and timing remain untested, and the monitor netdev provides no transmit callback. The decision for alternative native AWDL paths remains **INCONCLUSIVE**. [Vendor wireless capabilities](pw6-vendor-wireless-capabilities.md)

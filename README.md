@@ -64,6 +64,18 @@ Raw socket access depends on the process's privileges and network namespace. The
 
 The separate [Phase 0.5 monitor test](docs/research/pw6-monitor-test.md) documents staging, running, evidence collection, and recovery from a local Kindle terminal.
 
+## Inventory the installed wireless driver
+
+Phase 0.6 uses the separate **PaperDrop Probe → Collect wireless driver inventory** KUAL action. With the verified ARMv7 build and the current Kindle USB location, deploy and retrieve the report using MTP.
+
+```sh
+bash scripts/probe-mtp.sh install_driver "$kindle_usb_location"
+# Unplug USB, run the KUAL action, then reconnect USB.
+bash scripts/probe-mtp.sh fetch_driver "$kindle_usb_location"
+```
+
+The probe reads module metadata, wireless declarations and available diagnostic nodes. If it finds a unique installed `wlan_drv_gen4m` module, it copies the file for offline comparison. The report and module are saved under the ignored `artifacts/hardware/driver.*` directory. Run `paperdrop-probe wifi driver-inventory` on the Kindle for JSON without a module copy. [Phase 0.6 plan](<docs/Milestone 0.6 — Vendor Wireless Driver Investigation.md>) · [Vendor wireless findings](docs/research/pw6-vendor-wireless-capabilities.md)
+
 ## Verify on the host
 
 ```sh

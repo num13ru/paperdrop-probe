@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
+mod driver;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod monitor;
@@ -16,7 +18,7 @@ enum Command {
     Report,
 }
 
-const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]";
+const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -29,6 +31,8 @@ fn main() -> ExitCode {
         Some(["system"]) => Command::System,
         Some(["wifi", "capabilities"]) => Command::WifiCapabilities,
         Some(["wifi", "interfaces"]) => Command::WifiInterfaces,
+        Some(["wifi", "driver-inventory"]) => return run_driver(None),
+        Some(["wifi", "driver-inventory", directory]) => return run_driver(Some(directory)),
         Some(["wifi", "monitor-test", directory]) => return run_monitor(directory, None),
         Some(["wifi", "monitor-test", directory, transmitter]) => {
             return run_monitor(directory, Some(transmitter));
@@ -47,6 +51,16 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run(command: Command) -> ExitCode {
     write_report(&linux::run(command))
+}
+
+#[cfg(target_os = "linux")]
+fn run_driver(directory: Option<&str>) -> ExitCode {
+    write_report(&driver::inventory(directory.map(std::path::Path::new)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_driver(_: Option<&str>) -> ExitCode {
+    run(Command::Report)
 }
 
 #[cfg(target_os = "linux")]

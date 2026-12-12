@@ -147,7 +147,7 @@ fn iw(subcommand: &str) -> Result<String, Value> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn wifi_capabilities() -> Value {
+pub(crate) fn wifi_capabilities() -> Value {
     let (nl80211, generic_netlink) = wifi_netlink();
     let advertised = match iw("phy") {
         Ok(output) if output.trim().is_empty() => {
@@ -167,7 +167,7 @@ fn wifi_capabilities() -> Value {
     })
 }
 
-fn wifi_interfaces() -> Value {
+pub(crate) fn wifi_interfaces() -> Value {
     let nl80211_interfaces = match iw("dev") {
         Ok(output) => {
             // Keep only interface and radio properties that omit addresses and SSIDs.

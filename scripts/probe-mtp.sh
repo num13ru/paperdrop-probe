@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ! $2 =~ ^(0x[[:xdigit:]]+|[0-9]+)$ || ! $1 =~ ^(install|fetch|install_monitor|fetch_monitor)$ ]]; then
-    echo "Usage: bash scripts/probe-mtp.sh <install|fetch|install_monitor|fetch_monitor> <Kindle USB location>" >&2
+if [[ $# != 2 || ! $2 =~ ^(0x[[:xdigit:]]+|[0-9]+)$ || ! $1 =~ ^(install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver)$ ]]; then
+    echo "Usage: bash scripts/probe-mtp.sh <install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver> <Kindle USB location>" >&2
     exit 2
 fi
 
@@ -46,6 +46,7 @@ print(any(entry["filename"] == "paperdrop-probe" for entry in entries))
     mtp put "$repo_dir/scripts/target-inventory.sh" "$extension/bin/target-inventory.sh" --verify
     mtp put "$bundle/bin/run.sh" "$extension/bin/run.sh" --verify
     mtp put "$bundle/bin/monitor.sh" "$extension/bin/monitor.sh" --verify
+    mtp put "$bundle/bin/driver.sh" "$extension/bin/driver.sh" --verify
     mtp put "$bundle/config.xml" "$extension/config.xml" --verify
     mtp put "$bundle/menu.json" "$extension/menu.json" --verify
     echo "Unplug USB, then select PaperDrop Probe → Run read-only checks in KUAL."
@@ -56,8 +57,16 @@ install_monitor() {
     mtp ls "$extension/bin" >/dev/null
     mtp put "$binary" "$extension/bin/paperdrop-probe-monitor" --replace --verify
     mtp put "$bundle/bin/monitor.sh" "$extension/bin/monitor.sh" --replace --verify
+    install_driver
+}
+
+install_driver() {
+    require_binary
+    mtp ls "$extension/bin" >/dev/null
+    mtp put "$binary" "$extension/bin/paperdrop-probe-driver" --replace --verify
+    mtp put "$bundle/bin/driver.sh" "$extension/bin/driver.sh" --replace --verify
     mtp put "$bundle/menu.json" "$extension/menu.json" --replace --verify
-    echo "PaperDrop Probe → Test temporary monitor interface is ready in KUAL."
+    echo "PaperDrop Probe → Collect wireless driver inventory is ready in KUAL."
 }
 
 fetch() {
@@ -141,6 +150,63 @@ for entry in json.load(sys.stdin)["objects"]:
         fi
     done
     printf 'Saved monitor evidence in %s\n' "$destination"
+    grep -Fxq 'probe_exit=0' "$destination/status.txt"
+}
+
+fetch_driver() {
+    local artifacts=$repo_dir/artifacts/hardware
+    umask 077
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    mtp get "$data/latest-driver-run.txt" "$scratch/latest-driver-run.txt"
+    local run remote destination module
+    run=$(cat "$scratch/latest-driver-run.txt")
+    if [[ ! $run =~ ^driver\.[[:alnum:]]{6}$ ]]; then
+        echo "Invalid PaperDrop driver run marker." >&2
+        exit 1
+    fi
+    remote=$data/$run
+    destination=$artifacts/$run
+    if [[ -d $destination ]]; then
+        printf 'Driver evidence already saved in %s\n' "$destination"
+        grep -Fxq 'probe_exit=0' "$destination/status.txt"
+        return
+    fi
+    mtp get "$remote/status.txt" "$scratch/status.txt"
+    if grep -Fxq 'probe_exit=0' "$scratch/status.txt"; then
+        mtp get "$remote/report.json" "$scratch/report.json"
+        module=$(python3 -c '
+import json, sys
+artifact = json.load(sys.stdin)["module"]["artifact"]
+if artifact["status"] == "copied":
+    name = artifact["name"]
+    if isinstance(name, dict) and list(name) == ["Unix"]:
+        name = bytes(name["Unix"]).decode("ascii")
+    if name not in {"wlan_drv_gen4m.ko", "wlan_drv_gen4m.ko.gz", "wlan_drv_gen4m.ko.xz", "wlan_drv_gen4m.ko.zst"}:
+        sys.exit("Unexpected driver artifact name")
+    print(name)
+' < "$scratch/report.json")
+        if [[ -n $module ]]; then
+            mtp get "$remote/$module" "$scratch/$module"
+            python3 -c 'import json, os, sys
+size = json.load(sys.stdin)["module"]["artifact"]["bytes"]
+if not 0 < size <= 32 * 1024 * 1024 or os.path.getsize(sys.argv[1]) != size:
+    sys.exit("Driver artifact size does not match the probe report")' "$scratch/$module" < "$scratch/report.json"
+        fi
+    else
+        mtp get "$remote/driver-error.txt" "$scratch/driver-error.txt"
+    fi
+    mkdir "$destination"
+    cp "$scratch/status.txt" "$destination/"
+    if [[ -f $scratch/report.json ]]; then
+        cp "$scratch/report.json" "$destination/"
+        if [[ -n $module ]]; then
+            cp "$scratch/$module" "$destination/"
+        fi
+    else
+        cp "$scratch/driver-error.txt" "$destination/"
+    fi
+    printf 'Saved driver evidence in %s\n' "$destination"
     grep -Fxq 'probe_exit=0' "$destination/status.txt"
 }
 
