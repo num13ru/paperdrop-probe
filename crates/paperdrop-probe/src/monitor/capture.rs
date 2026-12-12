@@ -113,7 +113,7 @@ pub fn observe(
                 socket.as_raw_fd(),
                 buffer.as_mut_ptr().cast(),
                 buffer.len(),
-                0,
+                libc::MSG_TRUNC,
             )
         };
         if length < 0 {
@@ -126,8 +126,11 @@ pub fn observe(
             }
             return Err(error);
         }
-        if let Some(metadata) = metadata(&buffer[..length as usize], transmitter)
-            && found(metadata)
+        if let Some(metadata) = metadata(
+            &buffer[..(length as usize).min(buffer.len())],
+            length as usize,
+            transmitter,
+        ) && found(metadata)
         {
             return Ok(());
         }
@@ -135,7 +138,7 @@ pub fn observe(
     Ok(())
 }
 
-fn metadata(packet: &[u8], transmitter: [u8; 6]) -> Option<Value> {
+fn metadata(packet: &[u8], wire_length: usize, transmitter: [u8; 6]) -> Option<Value> {
     let fixed = packet.get(..8)?;
     let length = u16::from_le_bytes([fixed[2], fixed[3]]) as usize;
     if fixed[0] != 0 || length < 8 {
@@ -163,9 +166,43 @@ fn metadata(packet: &[u8], transmitter: [u8; 6]) -> Option<Value> {
             radio.get(offset..offset + 8)?.try_into().ok()?,
         ))
     };
+    let mut field = if tsft.is_some() {
+        offset.next_multiple_of(8) + 8
+    } else {
+        offset
+    };
+    for bit in [1, 2] {
+        if first & (1 << bit) != 0 {
+            radio.get(field)?;
+            field += 1;
+        }
+    }
+    let frequency_mhz = if first & (1 << 3) != 0 {
+        field = field.next_multiple_of(2);
+        let channel = radio.get(field..field + 4)?;
+        field += 4;
+        Some(u16::from_le_bytes([channel[0], channel[1]]))
+    } else {
+        None
+    };
+    if first & (1 << 4) != 0 {
+        field = field.next_multiple_of(2);
+        radio.get(field..field + 2)?;
+        field += 2;
+    }
+    let signal_dbm = if first & (1 << 5) != 0 {
+        Some(*radio.get(field)? as i8)
+    } else {
+        None
+    };
     Some(json!({
         "link_type": "IEEE802_11_RADIOTAP",
+        "radiotap_fixed_header_and_selected_fields_valid": true,
         "radiotap_length": length,
+        "frame_length": wire_length.checked_sub(length)?,
+        "matched_transmitter": true,
+        "frequency_mhz": frequency_mhz,
+        "signal_dbm": signal_dbm,
         "tsft_us": tsft,
         "frame_type": frame_type,
         "frame_subtype": frame[0] >> 4,

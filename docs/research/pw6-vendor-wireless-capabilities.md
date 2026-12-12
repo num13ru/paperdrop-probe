@@ -45,3 +45,5 @@ Amazon's matching kernel source narrows the cause of the standard failure. Its `
 No active follow-up meets the evidence and documentation gate yet. [Transport references](pw6-vendor-wireless-references.md)
 
 Phase 0.7 identified the live WEXT `driver` declaration as the best-correlated route to the private parser. The unresolved gate is recovery after driver or firmware failure. Live vendor activation, timing and raw data TX remain open. [Phase 0.7 ABI](pw6-vendor-monitor-abi.md)
+
+Phase 0.8.1 records readiness and separates vendor IOCTL acceptance, registration, frame types, Radiotap, TSFT and restoration. The current RF setup blocks active testing. [Vendor monitor RX results](pw6-vendor-monitor-rx-results.md)

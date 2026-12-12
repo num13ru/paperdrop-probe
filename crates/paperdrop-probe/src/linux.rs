@@ -55,7 +55,7 @@ fn socket_result(result: io::Result<OwnedFd>) -> Value {
     }
 }
 
-fn system() -> Value {
+pub(crate) fn system() -> Value {
     let cap_eff = fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {

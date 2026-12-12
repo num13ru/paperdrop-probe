@@ -1,3 +1,5 @@
+mod width;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -11,15 +13,31 @@ use serde_json::{Value, json};
 use super::{
     MANAGED, capture, compare_snapshots, execute, interrupted, new_file, prepare_run, snapshot,
 };
-use crate::monitor_abi::transport::{ResultState, issue};
+use crate::monitor_abi::transport::{ResultState, issue, unix_ms};
 
 const FIRMWARE: &str = "Kindle 5.17.1.0.4";
 const SRCVERSION: &str = "FBF9B00D95DAD064F175DA4";
+const MODULE: &str = "/lib/modules/5.15.41-lab126/extra/wlan_drv_gen4m.ko";
+const MODULE_SHA256: &str = "bf1fac240009ac90057377642331791079f07dee0ef48844bdae5766cb9044eb";
 
 pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     let (directory, _lock) = prepare_run(directory, b"vendor-rx.")?;
     let radio = inspect(&directory)?;
-    let mut report = json!({"schema_version": 1, "preflight": radio.summary(), "outcome": "preflight_only", "monitor_request_attempted": false});
+    let before = directory.join("before.raw");
+    let after = directory.join("after.raw");
+    let guard = directory.parent().unwrap().join("vendor-recovery.required");
+    let baseline_complete = snapshot(&before, false)?;
+    let recovery_pending = guard.try_exists()?;
+    let channel = radio.channel.unwrap_or(36).to_string();
+    let system = crate::linux::system();
+    let socket_ok = system["sockets"]["af_packet_raw"]["status"] == "exercised";
+    let mut report = json!({"schema_version": 1, "preflight": radio.summary(), "outcome": "preflight_only",
+        "monitor_request_attempted": false, "baseline_complete": baseline_complete,
+        "recovery_marker_present": recovery_pending, "system": system,
+        "enable_dry_run": crate::monitor_abi::dry_run(&["enable", &channel, "20"]).ok(),
+        "disable_dry_run": crate::monitor_abi::dry_run(&["disable", &channel, "20"]).ok(),
+        "kernel_before": driver_messages(&directory, "kernel-before", false),
+    });
     if args.is_empty() {
         return Ok(report);
     }
@@ -37,12 +55,10 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
         ));
     }
 
-    let before = directory.join("before.raw");
-    let after = directory.join("after.raw");
-    let guard = directory.parent().unwrap().join("vendor-recovery.required");
     if !radio.safe_for(channel)
-        || guard.exists()
-        || !snapshot(&before, false)?
+        || recovery_pending
+        || !baseline_complete
+        || !socket_ok
         || !peer_works(&directory, "before", peer, false)?
         || interrupted()
     {
@@ -62,14 +78,22 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     let mut progress = new_file(&directory.join("phase.txt"))?;
     mark(&mut progress, "enable_pending")?;
     report["monitor_request_attempted"] = json!(true);
-    let (response, rejected) = match issue(channel, true) {
-        Ok(ResultState::Returned {
-            response,
-            rejected_before_change,
-        }) => (response, rejected_before_change),
+    let mut first_seen = None;
+    let mut removed_seen = None;
+    let response = match issue(channel, true, || {
+        if first_seen.is_none()
+            && vendor_interfaces().is_ok_and(|interfaces| !interfaces.is_empty())
+        {
+            first_seen = Some(unix_ms());
+            let _ = mark(&mut progress, "monitor_netdev_seen");
+        }
+    }) {
+        Ok(ResultState::Returned(response)) => response,
         Ok(ResultState::Unconfirmed(response)) => {
             report["enable"] = response;
+            report["first_monitor_seen_unix_ms"] = json!(first_seen);
             report["outcome"] = json!("enable_state_unknown");
+            let _ = mark(&mut progress, "enable_state_unknown");
             return Ok(report);
         }
         Err(error) => {
@@ -80,16 +104,25 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
             return Ok(report);
         }
     };
+    // WEXT does not identify which layer returned an errno. Only the monitor
+    // parser's pre-mutation diagnostic plus negative observation counts here.
+    let rejected = response["kernel_status"] == 0
+        && response["decoded"]["status"] == "driver_diagnostic"
+        && first_seen.is_none()
+        && vendor_interfaces().is_ok_and(|interfaces| interfaces.is_empty());
     report["enable"] = response;
     let _ = mark(&mut progress, "enable_returned");
     if !rejected
         && !interrupted()
         && report["enable"]["decoded"]["status"] == "host_completion_unconfirmed"
     {
-        let capture = wait_for_monitor(false).and_then(|interface| match interface {
-            Some(interface) => collect(&directory, &interface, transmitter),
-            None => Ok(json!({"status": "monitor_interface_unconfirmed"})),
-        });
+        let capture =
+            wait_for_monitor(false, &mut first_seen, &mut progress).and_then(|interface| {
+                match interface {
+                    Some(interface) => collect(&directory, &interface, transmitter, &mut progress),
+                    None => Ok(json!({"status": "monitor_interface_unconfirmed"})),
+                }
+            });
         report["capture"] = capture.unwrap_or_else(|error| json!({"status": "capture_failed", "error": error.to_string(), "errno": error.raw_os_error()}));
     }
 
@@ -103,8 +136,16 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
             report["disable"] = json!({"status": "driver_unresponsive"});
             false
         } else {
-            match issue(channel, false) {
-                Ok(ResultState::Returned { response, .. }) => {
+            match issue(channel, false, || {
+                if first_seen.is_some()
+                    && removed_seen.is_none()
+                    && vendor_interfaces().is_ok_and(|interfaces| interfaces.is_empty())
+                {
+                    removed_seen = Some(unix_ms());
+                    let _ = mark(&mut progress, "monitor_netdev_removed");
+                }
+            }) {
+                Ok(ResultState::Returned(response)) => {
                     let acknowledged =
                         response["decoded"]["status"] == "host_completion_unconfirmed";
                     report["disable"] = response;
@@ -112,7 +153,11 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
                 }
                 Ok(ResultState::Unconfirmed(response)) => {
                     report["disable"] = response;
-                    false
+                    report["first_monitor_seen_unix_ms"] = json!(first_seen);
+                    report["monitor_netdev_removed_unix_ms"] = json!(removed_seen);
+                    report["outcome"] = json!("recovery_unconfirmed");
+                    let _ = mark(&mut progress, "disable_state_unknown");
+                    return Ok(report);
                 }
                 Err(error) => {
                     report["disable"] = json!({"status": "disable_worker_failed_to_start", "error": error.to_string()});
@@ -124,7 +169,8 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
         true
     };
     let _ = mark(&mut progress, "checking_restoration");
-    let removed = wait_for_monitor(true).is_ok_and(|interface| interface.is_none());
+    let removed = wait_for_monitor(true, &mut removed_seen, &mut progress)
+        .is_ok_and(|interface| interface.is_none());
     let snapshots_match = snapshot(&after, true)
         .ok()
         .filter(|complete| *complete)
@@ -142,12 +188,12 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     let peer_restored = peer_works(&directory, "after", peer, true).unwrap_or(false);
     let restored =
         acknowledged && removed && snapshots_match == Some(true) && same_link && peer_restored;
-    if restored {
-        fs::remove_file(&guard)?;
-    }
+    report["first_monitor_seen_unix_ms"] = json!(first_seen);
+    report["monitor_netdev_removed_unix_ms"] = json!(first_seen.and(removed_seen));
     report["restoration"] = json!({"acknowledged": acknowledged, "monitor_netdev_absent": removed,
         "snapshots_match": snapshots_match, "same_association_and_frequency": same_link,
         "peer_reachable": peer_restored, "recovery_marker_present": !restored});
+    report["kernel_after"] = driver_messages(&directory, "kernel-after", true);
     report["outcome"] = json!(if !restored {
         "recovery_unconfirmed"
     } else if rejected {
@@ -157,32 +203,43 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     } else {
         "completed_and_restored"
     });
-    let _ = mark(&mut progress, report["outcome"].as_str().unwrap());
+    if restored {
+        mark(&mut progress, report["outcome"].as_str().unwrap())?;
+        fs::remove_file(&guard)?;
+    } else {
+        let _ = mark(&mut progress, "recovery_unconfirmed");
+    }
     Ok(report)
 }
 
 fn mark(progress: &mut fs::File, phase: &str) -> io::Result<()> {
-    writeln!(progress, "{phase}")?;
+    writeln!(progress, "{} {phase}", unix_ms())?;
     progress.sync_all()
 }
 
 struct Radio {
     correct_target: bool,
+    module_sha256: Option<String>,
     wext_declared: bool,
     association: Option<String>,
     frequency: Option<u16>,
     channel: Option<u8>,
-    width_mhz: Option<u16>,
+    width: Option<(u16, &'static str)>,
     available_channel: bool,
     preexisting_monitor: bool,
+    hardware_types: BTreeMap<String, u16>,
+    regulatory_domains: Vec<String>,
 }
 
 impl Radio {
     fn summary(&self) -> Value {
-        json!({"expected_target": self.correct_target, "wext_driver_declared": self.wext_declared,
+        json!({"expected_target": self.correct_target, "module_sha256": self.module_sha256,
+            "wext_driver_declared": self.wext_declared,
             "associated": self.association.is_some(), "frequency_mhz": self.frequency,
-            "channel": self.channel, "reported_width_mhz": self.width_mhz,
-            "phy_channel_available": self.available_channel, "preexisting_radiotap_device": self.preexisting_monitor})
+            "channel": self.channel, "reported_width_mhz": self.width.map(|width| width.0),
+            "width_source": self.width.map(|width| width.1),
+            "phy_channel_available": self.available_channel, "preexisting_radiotap_device": self.preexisting_monitor,
+            "hardware_types": self.hardware_types, "regulatory_domains": self.regulatory_domains})
     }
 
     fn safe_for(&self, channel: u8) -> bool {
@@ -190,13 +247,25 @@ impl Radio {
             && self.wext_declared
             && self.association.is_some()
             && self.channel == Some(channel)
-            && self.width_mhz.is_none_or(|width| width == 20)
+            && self.width.is_some_and(|(width, _)| width == 20)
             && self.available_channel
             && !self.preexisting_monitor
     }
 }
 
 fn inspect(directory: &Path) -> io::Result<Radio> {
+    let module_sha256 = query(directory, "module-sha256", "sha256sum", &[MODULE], false)
+        .or_else(|_| {
+            query(
+                directory,
+                "busybox-module-sha256",
+                "busybox",
+                &["sha256sum", MODULE],
+                false,
+            )
+        })
+        .ok()
+        .and_then(|output| output.split_whitespace().next().map(str::to_owned));
     let matches_file =
         |path, text| fs::read_to_string(path).is_ok_and(|value| value.trim() == text);
     let correct_target = fs::read_to_string("/etc/prettyversion.txt").is_ok_and(|value| {
@@ -205,6 +274,7 @@ fn inspect(directory: &Path) -> io::Result<Radio> {
         })
     }) && matches_file("/proc/sys/kernel/osrelease", "5.15.41-lab126")
         && matches_file("/sys/module/wlan_drv_gen4m/srcversion", SRCVERSION)
+        && module_sha256.as_deref() == Some(MODULE_SHA256)
         && fs::read_link("/sys/class/net/wlan0/device/driver/module")
             .is_ok_and(|path| path.ends_with("wlan_drv_gen4m"));
     let declaration = query(directory, "wext", "iwpriv", &[MANAGED], false)?;
@@ -242,29 +312,105 @@ fn inspect(directory: &Path) -> io::Result<Radio> {
     )?;
     let frequency = frequency(&link);
     let (channel, available_channel) = frequency.and_then(|freq| phy_channel(&phy, freq)).unzip();
-    let width_mhz = info.lines().find_map(|line| {
-        line.split_once("width: ")?
-            .1
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()
-    });
     let association = info
         .lines()
         .any(|line| line.trim() == "type managed")
         .then(|| association(&link))
         .flatten();
+    let width = association
+        .as_deref()
+        .zip(frequency)
+        .and_then(|(bssid, freq)| {
+            width::determine(&info, "", bssid, freq).or_else(|| {
+                let cache = query(
+                    directory,
+                    "cached-bss",
+                    "iw",
+                    &["dev", MANAGED, "scan", "dump"],
+                    false,
+                );
+                let _ = fs::remove_file(directory.join("cached-bss.raw"));
+                width::determine(&info, &cache.ok()?, bssid, freq)
+            })
+        });
+    let regulatory = query(directory, "regulatory", "iw", &["reg", "get"], false)?;
+    let regulatory_domains = regulatory
+        .lines()
+        .filter_map(|line| {
+            let country = line.trim().strip_prefix("country ")?.split_once(':')?.0;
+            (country.len() == 2 && country.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+                .then(|| country.to_owned())
+        })
+        .collect();
+    let hardware_types = hardware_types()?;
+    let preexisting_monitor = hardware_types
+        .values()
+        .any(|kind| matches!(kind, 801..=803))
+        || !vendor_interfaces()?.is_empty();
     Ok(Radio {
         correct_target,
+        module_sha256,
         wext_declared,
         association,
         frequency,
         channel,
-        width_mhz,
+        width,
         available_channel: available_channel.unwrap_or(false),
-        preexisting_monitor: !vendor_interfaces()?.is_empty(),
+        preexisting_monitor,
+        hardware_types,
+        regulatory_domains,
     })
+}
+
+fn hardware_types() -> io::Result<BTreeMap<String, u16>> {
+    fs::read_dir("/sys/class/net")?
+        .map(|entry| {
+            let entry = entry?;
+            let kind = fs::read_to_string(entry.path().join("type"))?
+                .trim()
+                .parse()
+                .map_err(io::Error::other)?;
+            Ok((entry.file_name().to_string_lossy().into_owned(), kind))
+        })
+        .collect()
+}
+
+fn driver_messages(directory: &Path, label: &str, cleanup: bool) -> Value {
+    let output = query(directory, label, "dmesg", &[], cleanup);
+    let _ = fs::remove_file(directory.join(format!("{label}.raw")));
+    let Ok(output) = output else {
+        return json!({"status": "unavailable"});
+    };
+    let events: Vec<_> = output
+        .lines()
+        .rev()
+        .filter_map(|line| {
+            let words = line.to_ascii_lowercase();
+            if !["wlan", "connac", "cfg80211", "radiotap"]
+                .iter()
+                .any(|term| words.contains(term))
+            {
+                return None;
+            }
+            let kind = [
+                "radiotap", "monitor", "timeout", "firmware", "cfg80211", "wlan",
+            ]
+            .into_iter()
+            .find(|word| words.contains(word))?;
+            let uptime_seconds = line
+                .strip_prefix('[')
+                .and_then(|line| line.split_once(']'))
+                .and_then(|(seconds, _)| seconds.trim().parse::<f64>().ok());
+            // Raw driver messages may include station identifiers or packet contents.
+            let error_text_present = ["fail", "error", "warn", "timeout"]
+                .iter()
+                .any(|word| words.contains(word));
+            Some(json!({"uptime_seconds": uptime_seconds, "category": kind,
+            "error_text_present": error_text_present}))
+        })
+        .take(24)
+        .collect();
+    json!({"status": "observed", "events_newest_first": events})
 }
 
 fn association(link: &str) -> Option<String> {
@@ -319,10 +465,25 @@ fn vendor_interfaces() -> io::Result<Vec<String>> {
     Ok(interfaces)
 }
 
-fn wait_for_monitor(cleanup: bool) -> io::Result<Option<String>> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+fn wait_for_monitor(
+    cleanup: bool,
+    observed: &mut Option<u64>,
+    progress: &mut fs::File,
+) -> io::Result<Option<String>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let interfaces = vendor_interfaces()?;
+        if (cleanup == interfaces.is_empty()) && observed.is_none() {
+            *observed = Some(unix_ms());
+            let _ = mark(
+                progress,
+                if cleanup {
+                    "monitor_netdev_absent"
+                } else {
+                    "monitor_netdev_seen"
+                },
+            );
+        }
         match interfaces.as_slice() {
             [] if cleanup => return Ok(None),
             [name]
@@ -350,7 +511,12 @@ fn wait_for_monitor(cleanup: bool) -> io::Result<Option<String>> {
     }
 }
 
-fn collect(directory: &Path, interface: &str, transmitter: [u8; 6]) -> io::Result<Value> {
+fn collect(
+    directory: &Path,
+    interface: &str,
+    transmitter: [u8; 6],
+    progress: &mut fs::File,
+) -> io::Result<Value> {
     query(
         directory,
         "activate",
@@ -358,6 +524,8 @@ fn collect(directory: &Path, interface: &str, transmitter: [u8; 6]) -> io::Resul
         &["link", "set", "dev", interface, "up"],
         false,
     )?;
+    let ready_unix_ms = unix_ms();
+    let _ = mark(progress, "monitor_ready");
     if let Ok(mut terminal) = fs::OpenOptions::new().write(true).open("/dev/tty") {
         let _ = writeln!(
             terminal,
@@ -392,7 +560,7 @@ fn collect(directory: &Path, interface: &str, transmitter: [u8; 6]) -> io::Resul
         .count();
     let timing_pairs: Vec<_> = timing.windows(2).map(|pair| json!({"tsft_delta_mod_u32": pair[1].0.wrapping_sub(pair[0].0), "host_delta_us": pair[1].1 - pair[0].1})).collect();
     Ok(
-        json!({"status": "capture_finished", "interface": interface, "elapsed_ms": start.elapsed().as_millis(),
+        json!({"status": "capture_finished", "interface": interface, "hardware_type": 803, "ready_unix_ms": ready_unix_ms, "elapsed_ms": start.elapsed().as_millis(),
         "management_frames": counts.get(&0).copied().unwrap_or(0), "data_frames": counts.get(&2).copied().unwrap_or(0),
         "metadata_samples_by_frame_type": samples, "timing_samples": timing.len(), "nonzero_tsft_deltas": nonzero_deltas, "timing_pairs": timing_pairs}),
     )

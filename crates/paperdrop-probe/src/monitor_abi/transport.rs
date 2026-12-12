@@ -2,7 +2,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -10,18 +10,22 @@ use super::{
     IwRequest32, MonitorConfig, Operation, WEXT_BUFFER_BYTES, WEXT_DRIVER_REQUEST, decode, hex,
 };
 
-const HEADER_BYTES: usize = 6;
+const HEADER_BYTES: usize = 22;
 const IOCTL_DEADLINE: Duration = Duration::from_secs(35);
 
 pub enum ResultState {
-    Returned {
-        response: Value,
-        rejected_before_change: bool,
-    },
+    Returned(Value),
     Unconfirmed(Value),
 }
 
-pub fn issue(channel: u8, enable: bool) -> io::Result<ResultState> {
+pub fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn issue(channel: u8, enable: bool, mut observe: impl FnMut()) -> io::Result<ResultState> {
     let command = MonitorConfig {
         operation: if enable {
             Operation::Enable
@@ -60,6 +64,7 @@ pub fn issue(channel: u8, enable: bool) -> io::Result<ResultState> {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
+        let invoked_at = unix_ms();
         let result =
             unsafe { libc::ioctl(socket.as_raw_fd(), WEXT_DRIVER_REQUEST as _, &mut request) };
         let status = if result < 0 {
@@ -70,7 +75,9 @@ pub fn issue(channel: u8, enable: bool) -> io::Result<ResultState> {
             result
         };
         record[..4].copy_from_slice(&status.to_le_bytes());
-        record[4..HEADER_BYTES].copy_from_slice(&request.point.length.to_le_bytes());
+        record[4..6].copy_from_slice(&request.point.length.to_le_bytes());
+        record[6..14].copy_from_slice(&invoked_at.to_le_bytes());
+        record[14..HEADER_BYTES].copy_from_slice(&unix_ms().to_le_bytes());
         let sent = unsafe {
             libc::send(
                 child.as_raw_fd(),
@@ -84,6 +91,7 @@ pub fn issue(channel: u8, enable: bool) -> io::Result<ResultState> {
     drop(child);
     let mut status = 0;
     loop {
+        observe();
         let wait = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if wait == pid {
             break;
@@ -113,22 +121,19 @@ pub fn issue(channel: u8, enable: bool) -> io::Result<ResultState> {
         }
     }
     let kernel_status = i32::from_le_bytes(record[..4].try_into().unwrap());
-    let length = usize::from(u16::from_le_bytes(
-        record[4..HEADER_BYTES].try_into().unwrap(),
-    ));
+    let length = usize::from(u16::from_le_bytes(record[4..6].try_into().unwrap()));
     let bytes = &record[HEADER_BYTES..];
     let decoded = decode(kernel_status, length, bytes)
         .unwrap_or_else(|error| json!({"status": "invalid_response", "error": error}));
-    let rejected_before_change = decoded["status"] == "driver_diagnostic"
-        || matches!(kernel_status, -95 | -19 | -12 | -1 | -13);
-    Ok(ResultState::Returned {
-        rejected_before_change,
-        response: json!({
-            "kernel_status": kernel_status,
-            "returned_length": length,
-            "response_bytes_hex": hex(&bytes[..length.min(bytes.len())]),
-            "elapsed_ms": started.elapsed().as_millis(),
-            "decoded": decoded,
-        }),
-    })
+    Ok(ResultState::Returned(json!({
+        "request": command,
+        "invoked_unix_ms": u64::from_le_bytes(record[6..14].try_into().unwrap()),
+        "completed_unix_ms": u64::from_le_bytes(record[14..HEADER_BYTES].try_into().unwrap()),
+        "kernel_status": kernel_status,
+        "errno": (kernel_status < 0).then(|| -kernel_status),
+        "returned_length": length,
+        "response_bytes_hex": (kernel_status == 0).then(|| hex(&bytes[..length.min(bytes.len())])),
+        "elapsed_ms": started.elapsed().as_millis(),
+        "decoded": decoded,
+    })))
 }

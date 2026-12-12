@@ -9,6 +9,17 @@ mod monitor;
 mod monitor_abi;
 #[cfg(any(target_os = "linux", test))]
 mod netlink;
+#[cfg(all(
+    test,
+    not(all(
+        target_os = "linux",
+        target_arch = "arm",
+        target_endian = "little",
+        target_pointer_width = "32"
+    ))
+))]
+#[path = "monitor/vendor/width.rs"]
+mod vendor_channel_width_tests;
 
 enum Command {
     System,
