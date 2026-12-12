@@ -12,7 +12,9 @@
 | Baseline and recovery state | The runner exited with status 0 and reported `baseline_complete=true`, an associated managed interface, no existing Radiotap netdev, and no pending recovery marker. [Run status](../../artifacts/hardware/vendor-rx.ufBxKU/status.txt) · [Sanitized baseline](../../artifacts/hardware/vendor-rx.ufBxKU/before.sanitized.txt) |
 | ARM32 request pair | The dry run serialized `MONITOR 1 6 20 0` and `MONITOR 0 6 20 0` for `wlan0` with WEXT `0x8bef`, a 32-byte `iwreq`, and 16 bytes of input excluding NUL. The report recorded `monitor_request_attempted=false` and `driver_request_submitted=false` for both dry runs. [Kindle report](../../artifacts/hardware/vendor-rx.ufBxKU/report.json) |
 
-**BLOCKED_BY_TEST_ENVIRONMENT for active testing.** The remaining gates are confirming both clients are on the intended lab WLAN, direct IPv4 peer reachability through the Kindle's `wlan0`, a local root terminal with physical restart access for recovery, and explicit approval. Live driver response, monitor registration, RX, and restoration remain untested. [Runbook](pw6-vendor-monitor-rx.md#single-active-run)
+The operator confirmed the Kindle was associated with the `PaperDrop-Lab` OpenWrt BSSID at 2437 MHz, with a local root KTerm session. The Kindle resolved the Mac's IPv4 address directly through `wlan0` and received a reply to its interface-bound ping. Mac System Settings confirmed `PaperDrop-Lab`. The Mac's route and neighbor entry for the Kindle were on-link through Wi-Fi `en0`, which confirms the Kindle-initiated echo exchange stayed on Wi-Fi. A Mac-initiated ping to the Kindle returned `No route to host`. A Mac ping bound to `en0` reached the OpenWrt gateway and can supply ordinary Mac traffic during the RX window. [Runbook](pw6-vendor-monitor-rx.md#single-active-run)
+
+The operator confirmed the local root KTerm session, physical restart access, and approval for one activation attempt. The readiness decision was **GO for one attempt** on channel 6 at HT20.
 
 ### Earlier preflight on channel 36
 
@@ -30,19 +32,26 @@ The hardened runner was installed and independently read back over MTP. Verified
 
 The runner blocks absent width information. Direct `iw` channel definition is preferred. The associated BSS cache is used only when it explicitly identifies the same BSSID and frequency and its HT/VHT operation information supports 20 MHz. A shared channel can be arranged manually on a controlled access point by choosing fixed **20 MHz**, selecting **channel 36 (5180 MHz)** if permitted locally, and associating both devices to that radio. A locally permitted 2.4 GHz alternative such as channel 6 uses the same fixed width. Confirm both endpoints' actual channel and width. Any active run requires separate explicit approval after the readiness checks pass.
 
+## Active experiment on channel 6, 2026-12-12
+
+**VENDOR_MONITOR_PARTIALLY_VERIFIED.** The Kindle registered `radiotap0` and received 152 matching 802.11 data-type frames in 20.028 seconds. All eight retained samples were subtype 4 (Null Data), leaving payload-bearing data RX unverified. The run observed zero matching management frames. The Mac sent ordinary pings to the lab gateway through `en0` throughout the attempt and received 96 of 96 replies. [Kindle report](../../artifacts/hardware/vendor-rx.zw23WL/report.json)
+
+Both WEXT requests returned kernel status 0 and the driver's `set monitor config success` response. The phase log recorded registration, capture readiness, removal, and completed restoration. The runner preserved the original association and frequency, matched the normalized network baseline, and reached the Mac again through `wlan0`. The before and after readbacks differ only in the elapsed IPv6 address lifetimes. The recovery marker was cleared, and MTP readback verified `probe_exit=0`. [Phase log](../../artifacts/hardware/vendor-rx.zw23WL/phase.txt) · [Run status](../../artifacts/hardware/vendor-rx.zw23WL/status.txt) · [Before](../../artifacts/hardware/vendor-rx.zw23WL/before.sanitized.txt) · [After](../../artifacts/hardware/vendor-rx.zw23WL/after.sanitized.txt)
+
 ## Experiment capability matrix
 
 | Capability | Result | Evidence |
 | --- | --- | --- |
-| Vendor activation ABI | Static reconstruction, live declaration and on-device dry-run serialization | The target serialized both reconstructed ARM32 requests. No active invocation. [ABI report](pw6-vendor-monitor-abi.md) · [Target report](../../artifacts/hardware/vendor-rx.h64eyU/report.json) |
-| IOCTL acceptance | Not tested | No active request |
-| Monitor netdev registration | Not tested | Deferred worker identified statically |
-| Radiotap interface type | Not tested | Hardware type 803 identified statically |
-| Raw management RX | Not tested | No matching frame observation |
-| Raw data RX | Not tested | No matching frame observation |
-| Valid Radiotap metadata | Not tested | Static header generation only |
-| TSFT presence | Not tested | Static field packing only |
-| TSFT progression | Not tested | No live timing series |
-| Vendor monitor netdev removal | Not tested | Disable path traced statically |
-| Managed Wi-Fi restoration | Not tested | No enable, disable, or recovery needed yet |
-| Recovery marker resolution | Marker absent | On-device preflight observed no pending recovery marker |
+| Vendor activation ABI | Exercised on target | One ARM32 WEXT `0x8bef` enable request, `MONITOR 1 6 20 0`, on `wlan0`. [ABI report](pw6-vendor-monitor-abi.md) |
+| IOCTL acceptance | Observed | Enable returned kernel status 0 and the driver's success response. |
+| Monitor netdev registration | Verified | The phase log recorded `monitor_netdev_seen` and `monitor_ready`. |
+| Radiotap interface type | Verified | Capture used `radiotap0`, hardware type 803. |
+| Raw management RX | Inconclusive | Zero matching management frames during the capture. |
+| Raw data RX | Partially verified | 152 matching data-type frames. The eight retained samples were all Null Data. |
+| Valid Radiotap metadata | Verified for sampled fields | All eight retained samples passed fixed-header and selected-field validation and reported 2437 MHz. All eight reported 0 dBm, leaving signal accuracy unverified. |
+| TSFT presence | Observed | The runner retained 64 TSFT samples. |
+| TSFT progression | Observed | All 63 adjacent 32-bit modular deltas were nonzero. They ranged from 1,635 to 944,596 µs. |
+| Vendor deactivation | Verified | One `MONITOR 0 6 20 0` request returned kernel status 0 and the driver's success response. The monitor interface was then confirmed absent. |
+| Vendor monitor netdev removal | Verified | The phase log recorded `monitor_netdev_removed` and the final check confirmed absence. |
+| Managed Wi-Fi restoration | Verified | The runner confirmed matching normalized network snapshots, the same association and frequency, and a successful direct peer ping. |
+| Recovery marker resolution | Cleared | The report recorded `completed_and_restored` with `recovery_marker_present=false`. |

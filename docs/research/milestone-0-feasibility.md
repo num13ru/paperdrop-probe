@@ -6,11 +6,11 @@
 
 | Capability | Advertised | Tested | Verified | Evidence and classification |
 | --- | --- | --- | --- | --- |
-| Monitor mode | Omitted | Yes | Rejected | `UNSUPPORTED` through stock `nl80211` on the tested firmware. `iw` returned `Operation not supported (-95)` |
-| Raw frame reception | Unknown | No | No | `NOT_TESTED` · The monitor creation gate stopped the capture |
+| Stock `nl80211` monitor mode | Omitted | Yes | Rejected | `UNSUPPORTED` through stock `nl80211` on the tested firmware. `iw` returned `Operation not supported (-95)` |
+| Raw frame reception | Unknown through stock `nl80211` | Yes, vendor path | 802.11 data-type RX | `VERIFIED` for Null Data on channel 6. Management and payload-bearing data RX remain `INCONCLUSIVE`. [Vendor RX result](pw6-vendor-monitor-rx-results.md#active-experiment-on-channel-6-2026-12-12) |
 | Management frame transmission | `frame` command and types listed | No | No | `ADVERTISED_ONLY` · Kernel command and frame type listing, no over-the-air evidence |
 | Data frame transmission | Unknown | No | No | `NOT_TESTED` · Await prior gate, approval and independent receiver |
-| Radiotap support | Unknown | No | No | `NOT_TESTED` · The monitor creation gate stopped inspection of headers and TSFT |
+| Radiotap support | Unknown through stock `nl80211` | Yes, vendor path | Type 803, selected metadata, and TSFT progression | `VERIFIED` for sampled fields on channel 6. Signal accuracy remains `INCONCLUSIVE`. [Vendor RX result](pw6-vendor-monitor-rx-results.md#active-experiment-on-channel-6-2026-12-12) |
 | Channel switching | `channel_switch` listed | No | No | `ADVERTISED_ONLY` · Channels 6, 44 and 149 appear in the PHY frequencies. Check current regulatory and interface constraints before an active test |
 | AF_PACKET socket access | `CONFIG_PACKET=y` | Yes | Yes | `VERIFIED` · Raw socket opened with protocol zero as UID 0 and `CAP_NET_RAW` |
 | nl80211 | `CONFIG_CFG80211=m` | Yes | Yes | `VERIFIED` · Generic Netlink controller resolved the family (ID 24) and `iw` returned PHY and interface data |
@@ -21,7 +21,7 @@
 | Concurrent interfaces | Managed/P2P combinations listed | Managed + monitor attempted | Managed + monitor rejected | `ADVERTISED_ONLY` for managed/P2P. The tested addition of a monitor to the existing managed setup returned `EOPNOTSUPP` |
 | AWDL peer discovery | Unknown | No | No | `NOT_TESTED` · Await candidate link and an owned Apple peer |
 | Bidirectional AWDL communication | Unknown | No | No | `NOT_TESTED` · Await interface-scoped IPv6 test on the AWDL link |
-| Network state restoration | Not applicable | Yes, after rejected creation | Network snapshots matched | `VERIFIED` for the attempted creation. No `pdmon0` appeared and no cleanup change was needed. Restoration after successful activation remains untested |
+| Network state restoration | Not applicable | Yes, after stock rejection and vendor deactivation | Matching network baselines | `VERIFIED` after vendor deactivation on channel 6. The monitor interface was removed and the original association and direct peer reachability returned. [Vendor RX result](pw6-vendor-monitor-rx-results.md#active-experiment-on-channel-6-2026-12-12) |
 
 `ADVERTISED_ONLY` means the target driver declared the capability. `VERIFIED` requires the relevant operation and evidence on the target, with an independent receiver for transmission. `FAILED` records an attempted operation and error. Use `UNSUPPORTED` when evidence establishes that the tested configuration cannot supply the capability. Use `INCONCLUSIVE` when collected evidence cannot resolve a test or the milestone decision. Missing tools, access, equipment or approval leave a capability `NOT_TESTED`.
 
@@ -33,8 +33,8 @@ The operator confirmed the on-device terminal was running as UID 0, invoked the 
 
 The tested stock monitor path cannot supply the interface that `filin` and OWL need. Any future investigation of a different path would require new evidence and a separately scoped test. Keep Milestone 1 pending the decision gates in the [milestone plan](<../Milestone 0 — Kindle PW6 Native AirDrop Hardware Feasibility.md>).
 
-Phase 0.6 confirmed a separate firmware-dependent Radiotap receive path in the installed vendor module. Its passive operation and timing remain untested, and the monitor netdev provides no transmit callback. The decision for alternative native AWDL paths remains **INCONCLUSIVE**. [Vendor wireless capabilities](pw6-vendor-wireless-capabilities.md)
+Phase 0.6 identified a separate firmware-dependent Radiotap receive path in the installed vendor module and found that the monitor interface provides no transmit callback. The decision for alternative native AWDL paths remains **INCONCLUSIVE**. [Vendor wireless capabilities](pw6-vendor-wireless-capabilities.md)
 
-Phase 0.7 recovered the target-specific WEXT request and its paired enable and disable operations offline. The host can change its monitor flag before firmware completion and the paired disable has unverified radio and managed-link recovery. The ABI is **partially recovered**. Phase 0.8 was authorized and the runner was verified over MTP. The active test awaits a confirmed shared 20 MHz channel and the local recovery setup. [ABI evidence](pw6-vendor-monitor-abi.md) · [Phase 0.8 runbook](pw6-vendor-monitor-rx.md)
+Phase 0.7 recovered the target-specific WEXT enable and disable requests offline. It identified a host monitor flag that can change before firmware completion. Phase 0.8 verified the runner over MTP. [ABI evidence](pw6-vendor-monitor-abi.md) · [Phase 0.8 runbook](pw6-vendor-monitor-rx.md)
 
-Phase 0.8.1 tightened width, fingerprint, timing and recovery checks. Its readiness decision is **BLOCKED_BY_TEST_ENVIRONMENT**. The first active vendor monitor test remains pending a shared permitted 20 MHz channel and approval of the ready setup. [Readiness and experiment matrix](pw6-vendor-monitor-rx-results.md)
+Phase 0.8.1 is **VENDOR_MONITOR_PARTIALLY_VERIFIED**. The single approved channel 6 HT20 run verified activation, Radiotap data-type RX, TSFT progression, deactivation, and managed Wi-Fi recovery on the tested PW6. The eight retained samples were Null Data. Management RX and payload-bearing data RX remain unverified. [Readiness and experiment matrix](pw6-vendor-monitor-rx-results.md)
