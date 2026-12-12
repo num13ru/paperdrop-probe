@@ -6,7 +6,8 @@
       "items": [
         { "name": "Run read-only checks", "action": "sh bin/run.sh" },
         { "name": "Test temporary monitor interface", "action": "sh bin/monitor.sh" },
-        { "name": "Collect wireless driver inventory", "action": "sh bin/driver.sh" }
+        { "name": "Collect wireless driver inventory", "action": "sh bin/driver.sh" },
+        { "name": "Check vendor monitor prerequisites", "action": "sh bin/vendor-rx.sh" }
       ]
     }
   ]

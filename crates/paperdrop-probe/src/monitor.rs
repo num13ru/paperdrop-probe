@@ -1,4 +1,10 @@
 mod capture;
+#[cfg(all(
+    target_arch = "arm",
+    target_endian = "little",
+    target_pointer_width = "32"
+))]
+pub mod vendor;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -33,6 +39,11 @@ impl Drop for Lock {
 
 pub fn run(directory: &Path, transmitter: Option<&str>) -> io::Result<Value> {
     let transmitter = transmitter.map(capture::parse_mac).transpose()?;
+    let (directory, _lock) = prepare_run(directory, b"monitor.")?;
+    standard_trial(&directory, transmitter)
+}
+
+fn prepare_run(directory: &Path, prefix: &[u8]) -> io::Result<(PathBuf, Lock)> {
     // getuid takes no pointers and leaves the process credentials unchanged.
     if unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::other(
@@ -44,15 +55,15 @@ pub fn run(directory: &Path, transmitter: Option<&str>) -> io::Result<Value> {
     if directory.parent() != Some(&base)
         || !directory
             .file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"monitor."))
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix))
     {
         return Err(io::Error::other(
-            "Use a new monitor run directory under /mnt/us/paperdrop-probe",
+            "Use a new run directory under /mnt/us/paperdrop-probe",
         ));
     }
     let lock = base.join("monitor-test.lock");
     let mut lock_file = new_file(&lock)?;
-    let _lock = Lock(lock);
+    let lock = Lock(lock);
     writeln!(lock_file, "{}", std::process::id())?;
 
     for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
@@ -64,6 +75,10 @@ pub fn run(directory: &Path, transmitter: Option<&str>) -> io::Result<Value> {
         }
     }
 
+    Ok((directory, lock))
+}
+
+fn standard_trial(directory: &Path, transmitter: Option<[u8; 6]>) -> io::Result<Value> {
     let before = directory.join("before.raw");
     let after = directory.join("after.raw");
     let mut actions = serde_json::Map::new();
@@ -71,7 +86,7 @@ pub fn run(directory: &Path, transmitter: Option<&str>) -> io::Result<Value> {
     let mut creation_uncertain = false;
     let outcome = match snapshot(&before, false) {
         Ok(true) => match trial(
-            &directory,
+            directory,
             transmitter,
             &mut actions,
             &mut created,

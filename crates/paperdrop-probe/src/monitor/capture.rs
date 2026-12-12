@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -30,14 +31,28 @@ pub fn parse_mac(address: &str) -> io::Result<[u8; 6]> {
 }
 
 pub fn receive(transmitter: [u8; 6]) -> io::Result<Option<Value>> {
+    let mut frame = None;
+    observe(INTERFACE, transmitter, |metadata| {
+        frame = Some(metadata);
+        true
+    })?;
+    Ok(frame)
+}
+
+pub fn observe(
+    interface: &str,
+    transmitter: [u8; 6],
+    mut found: impl FnMut(Value) -> bool,
+) -> io::Result<()> {
     // ARPHRD_IEEE80211_RADIOTAP describes the interface's packet header format.
-    let sysfs = format!("/sys/class/net/{INTERFACE}/type");
+    let sysfs = format!("/sys/class/net/{interface}/type");
     if fs::read_to_string(sysfs)?.trim() != "803" {
         return Err(io::Error::other(
             "Monitor interface does not expose Radiotap frames",
         ));
     }
-    let index = unsafe { libc::if_nametoindex(c"pdmon0".as_ptr()) };
+    let name = CString::new(interface)?;
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
     if index == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -111,11 +126,13 @@ pub fn receive(transmitter: [u8; 6]) -> io::Result<Option<Value>> {
             }
             return Err(error);
         }
-        if let Some(metadata) = metadata(&buffer[..length as usize], transmitter) {
-            return Ok(Some(metadata));
+        if let Some(metadata) = metadata(&buffer[..length as usize], transmitter)
+            && found(metadata)
+        {
+            return Ok(());
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 fn metadata(packet: &[u8], transmitter: [u8; 6]) -> Option<Value> {

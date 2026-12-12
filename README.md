@@ -64,6 +64,8 @@ Raw socket access depends on the process's privileges and network namespace. The
 
 The separate [Phase 0.5 monitor test](docs/research/pw6-monitor-test.md) documents staging, running, evidence collection, and recovery from a local Kindle terminal.
 
+Phase 0.8 has a separate read-only KUAL preflight and a bounded vendor RX runner for a confirmed local root terminal. Its MTP workflow, channel checks and recovery procedure are documented in the [Phase 0.8 runbook](docs/research/pw6-vendor-monitor-rx.md).
+
 ## Inventory the installed wireless driver
 
 Phase 0.6 uses the separate **PaperDrop Probe → Collect wireless driver inventory** KUAL action. With the verified ARMv7 build and the current Kindle USB location, deploy and retrieve the report using MTP.

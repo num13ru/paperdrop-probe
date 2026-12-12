@@ -19,7 +19,7 @@ enum Command {
     Report,
 }
 
-const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]\n       paperdrop-probe wifi monitor-abi-dry-run <enable|disable> CHANNEL WIDTH [above|below]\n       paperdrop-probe wifi monitor-abi-dry-run decode KERNEL_STATUS RETURNED_LENGTH [RESPONSE]";
+const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]\n       paperdrop-probe wifi monitor-abi-dry-run <enable|disable> CHANNEL WIDTH [above|below]\n       paperdrop-probe wifi monitor-abi-dry-run decode KERNEL_STATUS RETURNED_LENGTH [RESPONSE]\n       paperdrop-probe wifi vendor-monitor-rx RUN_DIRECTORY [CHANNEL 20MHz OWNED_TRANSMITTER_MAC PEER_IPV4]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -49,6 +49,9 @@ fn main() -> ExitCode {
         Some(["wifi", "monitor-test", directory, transmitter]) => {
             return run_monitor(directory, Some(transmitter));
         }
+        Some(["wifi", "vendor-monitor-rx", directory, args @ ..]) => {
+            return run_vendor_monitor(directory, args);
+        }
         Some(["network", "ipv6"]) => Command::NetworkIpv6,
         Some(["network", "tun"]) => Command::NetworkTun,
         Some(["report"]) => Command::Report,
@@ -58,6 +61,33 @@ fn main() -> ExitCode {
         }
     };
     run(command)
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "arm",
+    target_endian = "little",
+    target_pointer_width = "32"
+))]
+fn run_vendor_monitor(directory: &str, args: &[&str]) -> ExitCode {
+    match monitor::vendor::run(std::path::Path::new(directory), args) {
+        Ok(report) => write_report(&report),
+        Err(error) => {
+            eprintln!("Vendor monitor test could not complete: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "arm",
+    target_endian = "little",
+    target_pointer_width = "32"
+)))]
+fn run_vendor_monitor(_: &str, _: &[&str]) -> ExitCode {
+    eprintln!("Vendor monitor RX is only available in the PW6 ARMv7 build.");
+    ExitCode::FAILURE
 }
 
 #[cfg(target_os = "linux")]

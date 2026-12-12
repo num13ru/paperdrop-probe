@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ! $2 =~ ^(0x[[:xdigit:]]+|[0-9]+)$ || ! $1 =~ ^(install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver)$ ]]; then
-    echo "Usage: bash scripts/probe-mtp.sh <install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver> <Kindle USB location>" >&2
+if [[ $# != 2 || ! $2 =~ ^(0x[[:xdigit:]]+|[0-9]+)$ || ! $1 =~ ^(install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver|install_vendor_rx|fetch_vendor_rx)$ ]]; then
+    echo "Usage: bash scripts/probe-mtp.sh <install|fetch|install_monitor|fetch_monitor|install_driver|fetch_driver|install_vendor_rx|fetch_vendor_rx> <Kindle USB location>" >&2
     exit 2
 fi
 
@@ -47,6 +47,7 @@ print(any(entry["filename"] == "paperdrop-probe" for entry in entries))
     mtp put "$bundle/bin/run.sh" "$extension/bin/run.sh" --verify
     mtp put "$bundle/bin/monitor.sh" "$extension/bin/monitor.sh" --verify
     mtp put "$bundle/bin/driver.sh" "$extension/bin/driver.sh" --verify
+    mtp put "$bundle/bin/vendor-rx.sh" "$extension/bin/vendor-rx.sh" --verify
     mtp put "$bundle/config.xml" "$extension/config.xml" --verify
     mtp put "$bundle/menu.json" "$extension/menu.json" --verify
     echo "Unplug USB, then select PaperDrop Probe → Run read-only checks in KUAL."
@@ -65,8 +66,21 @@ install_driver() {
     mtp ls "$extension/bin" >/dev/null
     mtp put "$binary" "$extension/bin/paperdrop-probe-driver" --replace --verify
     mtp put "$bundle/bin/driver.sh" "$extension/bin/driver.sh" --replace --verify
-    mtp put "$bundle/menu.json" "$extension/menu.json" --replace --verify
+    publish_vendor_menu
     echo "PaperDrop Probe → Collect wireless driver inventory is ready in KUAL."
+}
+
+install_vendor_rx() {
+    require_binary
+    mtp ls "$extension/bin" >/dev/null
+    mtp put "$binary" "$extension/bin/paperdrop-probe-vendor-rx" --replace --verify
+    publish_vendor_menu
+    echo "PaperDrop Probe → Check vendor monitor prerequisites is ready in KUAL."
+}
+
+publish_vendor_menu() {
+    mtp put "$bundle/bin/vendor-rx.sh" "$extension/bin/vendor-rx.sh" --replace --verify
+    mtp put "$bundle/menu.json" "$extension/menu.json" --replace --verify
 }
 
 fetch() {
@@ -208,6 +222,42 @@ if not 0 < size <= 32 * 1024 * 1024 or os.path.getsize(sys.argv[1]) != size:
     fi
     printf 'Saved driver evidence in %s\n' "$destination"
     grep -Fxq 'probe_exit=0' "$destination/status.txt"
+}
+
+fetch_vendor_rx() {
+    local artifacts=$repo_dir/artifacts/hardware
+    umask 077
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    mtp get "$data/latest-vendor-rx-run.txt" "$scratch/latest-run.txt"
+    local run remote destination names name
+    run=$(cat "$scratch/latest-run.txt")
+    if [[ ! $run =~ ^vendor-rx\.[[:alnum:]]{6}$ ]]; then
+        echo "Invalid PaperDrop vendor RX run marker." >&2
+        exit 1
+    fi
+    remote=$data/$run
+    destination=$artifacts/$run
+    mkdir -p "$destination"
+    mtp get "$remote/status.txt" "$scratch/status.txt"
+    names=$(mtp ls --json "$remote" | python3 -c 'import json, sys; print("\n".join(entry["filename"] for entry in json.load(sys.stdin)["objects"]))')
+    for name in before.raw after.raw; do
+        if grep -Fxq "$name" <<< "$names"; then
+            mtp get "$remote/$name" "$scratch/$name"
+            python3 "$repo_dir/scripts/sanitize-inventory.py" < "$scratch/$name" > "$destination/${name%.*}.sanitized.txt"
+        fi
+    done
+    for name in phase.txt report.json runner-error.txt; do
+        if grep -Fxq "$name" <<< "$names"; then
+            mtp get "$remote/$name" "$scratch/$name"
+            if [[ -s $scratch/$name ]]; then
+                cp "$scratch/$name" "$destination/$name"
+            fi
+        fi
+    done
+    cp "$scratch/status.txt" "$destination/"
+    printf 'Saved vendor RX evidence in %s\n' "$destination"
+    grep -Fxq 'probe_exit=0' "$destination/status.txt" && python3 -m json.tool "$destination/report.json" >/dev/null
 }
 
 "$1"

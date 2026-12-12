@@ -8,6 +8,14 @@ const WEXT_BUFFER_BYTES: usize = 2047;
 const MAX_COMMAND_BYTES: usize = WEXT_BUFFER_BYTES - 1;
 const INTERFACE: &str = "wlan0";
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "arm",
+    target_endian = "little",
+    target_pointer_width = "32"
+))]
+pub mod transport;
+
 // ARMv7 UAPI layout. The address is a 32-bit target value even on a 64-bit host.
 #[repr(C)]
 struct IwPoint32 {
@@ -145,19 +153,24 @@ impl MonitorConfig {
         })
     }
 
-    fn report(self) -> Result<Value, &'static str> {
+    fn command(&self) -> String {
         let enable = u8::from(matches!(self.operation, Operation::Enable));
-        let command = format!(
+        format!(
             "MONITOR {enable} {} {} {}",
             self.channel,
             self.bandwidth_mhz,
             u8::from(self.secondary_above)
-        );
+        )
+    }
+
+    fn report(self) -> Result<Value, &'static str> {
+        let enable = matches!(self.operation, Operation::Enable);
+        let command = self.command();
         let request = IwRequest32::for_command(command.as_bytes())?;
         Ok(json!({
             "schema_version": 1,
             "mode": "offline_driver_abi",
-            "operation": if enable == 1 { "request_vendor_monitor_enable" } else { "request_vendor_monitor_disable" },
+            "operation": if enable { "request_vendor_monitor_enable" } else { "request_vendor_monitor_disable" },
             "driver_request_submitted": false,
             "interface": INTERFACE,
             "command": command,
