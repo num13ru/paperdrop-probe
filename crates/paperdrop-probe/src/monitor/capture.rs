@@ -1,12 +1,29 @@
+#[cfg_attr(not(target_os = "linux"), path = "capture/coverage.rs")]
+mod coverage;
+#[cfg_attr(not(target_os = "linux"), path = "capture/frame.rs")]
+mod frame;
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), path = "capture/tests.rs")]
+mod tests;
+
+#[cfg(target_os = "linux")]
 use std::ffi::CString;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(target_os = "linux")]
 use super::{INTERFACE, interrupted};
+use frame::{Frame, Mac, ParseError};
+
+#[cfg(target_os = "linux")]
+pub(super) use coverage::Coverage;
 
 pub fn parse_mac(address: &str) -> io::Result<[u8; 6]> {
     let invalid = || {
@@ -30,20 +47,52 @@ pub fn parse_mac(address: &str) -> io::Result<[u8; 6]> {
     Ok(bytes)
 }
 
+pub(super) fn parse_transmitters(input: &str) -> io::Result<Vec<Mac>> {
+    let mut transmitters = Vec::new();
+    for field in input.split(',') {
+        let address = parse_mac(field)?;
+        if transmitters.len() == 3 || transmitters.contains(&address) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Specify one to three distinct owned transmitter MAC addresses",
+            ));
+        }
+        transmitters.push(address);
+    }
+    Ok(transmitters)
+}
+
+#[cfg(target_os = "linux")]
 pub fn receive(transmitter: [u8; 6]) -> io::Result<Option<Value>> {
     let mut frame = None;
-    observe(INTERFACE, transmitter, |metadata| {
-        frame = Some(metadata);
+    observe(INTERFACE, |bytes, wire_length| {
+        let Some(packet) = Radiotap::parse(bytes)
+            .and_then(|radio| radio.packet(bytes, wire_length))
+            .ok()
+            .filter(|packet| {
+                matches!(packet.frame.kind, 0 | 2)
+                    && packet.frame.usable_transmitter() == Some(transmitter)
+            })
+        else {
+            return false;
+        };
+        frame = Some(packet.sample());
         true
     })?;
     Ok(frame)
 }
 
-pub fn observe(
+#[cfg(target_os = "linux")]
+pub(super) struct SocketStats {
+    pub packets: u32,
+    pub drops: u32,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn observe(
     interface: &str,
-    transmitter: [u8; 6],
-    mut found: impl FnMut(Value) -> bool,
-) -> io::Result<()> {
+    mut found: impl FnMut(&[u8], usize) -> bool,
+) -> io::Result<Option<SocketStats>> {
     // ARPHRD_IEEE80211_RADIOTAP describes the interface's packet header format.
     let sysfs = format!("/sys/class/net/{interface}/type");
     if fs::read_to_string(sysfs)?.trim() != "803" {
@@ -126,85 +175,165 @@ pub fn observe(
             }
             return Err(error);
         }
-        if let Some(metadata) = metadata(
-            &buffer[..(length as usize).min(buffer.len())],
-            length as usize,
-            transmitter,
-        ) && found(metadata)
-        {
-            return Ok(());
+        let wire_length = length as usize;
+        if found(&buffer[..wire_length.min(buffer.len())], wire_length) {
+            break;
         }
     }
-    Ok(())
+    let mut stats = libc::tpacket_stats {
+        tp_packets: 0,
+        tp_drops: 0,
+    };
+    let mut length = size_of_val(&stats) as libc::socklen_t;
+    let status = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_PACKET,
+            libc::PACKET_STATISTICS,
+            (&raw mut stats).cast(),
+            &mut length,
+        )
+    };
+    Ok(
+        (status == 0 && length as usize == size_of_val(&stats)).then_some(SocketStats {
+            packets: stats.tp_packets,
+            drops: stats.tp_drops,
+        }),
+    )
 }
 
-fn metadata(packet: &[u8], wire_length: usize, transmitter: [u8; 6]) -> Option<Value> {
-    let fixed = packet.get(..8)?;
-    let length = u16::from_le_bytes([fixed[2], fixed[3]]) as usize;
-    if fixed[0] != 0 || length < 8 {
-        return None;
-    }
-    let radio = packet.get(..length)?;
-    let frame = packet.get(length..)?.get(..24)?;
-    let frame_type = (frame[0] >> 2) & 3;
-    if frame[0] & 3 != 0 || !matches!(frame_type, 0 | 2) || frame[10..16] != transmitter {
-        return None;
+#[derive(Clone, Copy)]
+struct Radiotap {
+    length: usize,
+    flags: u8,
+    tsft: Option<u64>,
+    frequency_mhz: Option<u16>,
+    signal_dbm: Option<i8>,
+}
+
+impl Radiotap {
+    fn parse(packet: &[u8]) -> Result<Self, ParseError> {
+        let fixed = packet.get(..8).ok_or(ParseError::Truncated)?;
+        let length = usize::from(u16::from_le_bytes([fixed[2], fixed[3]]));
+        if fixed[0] != 0 || length < 8 {
+            return Err(ParseError::Malformed);
+        }
+        let radio = packet.get(..length).ok_or(ParseError::Truncated)?;
+        let first = u32::from_le_bytes(fixed[4..8].try_into().unwrap());
+        let mut present = first;
+        let mut offset = 8;
+        while present & (1 << 31) != 0 {
+            present = u32::from_le_bytes(read_field(radio, &mut offset)?);
+        }
+        let tsft = if first & 1 != 0 {
+            offset = offset.next_multiple_of(8);
+            Some(u64::from_le_bytes(read_field(radio, &mut offset)?))
+        } else {
+            None
+        };
+        let flags = if first & (1 << 1) != 0 {
+            read_field::<1>(radio, &mut offset)?[0]
+        } else {
+            0
+        };
+        if first & (1 << 2) != 0 {
+            read_field::<1>(radio, &mut offset)?;
+        }
+        let frequency_mhz = if first & (1 << 3) != 0 {
+            offset = offset.next_multiple_of(2);
+            let [low, high, _, _] = read_field(radio, &mut offset)?;
+            Some(u16::from_le_bytes([low, high]))
+        } else {
+            None
+        };
+        if first & (1 << 4) != 0 {
+            offset = offset.next_multiple_of(2);
+            read_field::<2>(radio, &mut offset)?;
+        }
+        let signal_dbm = if first & (1 << 5) != 0 {
+            Some(read_field::<1>(radio, &mut offset)?[0] as i8)
+        } else {
+            None
+        };
+        Ok(Self {
+            length,
+            flags,
+            tsft,
+            frequency_mhz,
+            signal_dbm,
+        })
     }
 
-    let first = u32::from_le_bytes(fixed[4..8].try_into().ok()?);
-    let mut present = first;
-    let mut offset = 8_usize;
-    while present & (1 << 31) != 0 {
-        present = u32::from_le_bytes(radio.get(offset..offset + 4)?.try_into().ok()?);
-        offset += 4;
+    fn packet(self, bytes: &[u8], wire_length: usize) -> Result<Packet, ParseError> {
+        let fcs_len = if self.flags & 0x10 != 0 { 4 } else { 0 };
+        let frame_length = wire_length
+            .checked_sub(self.length)
+            .ok_or(ParseError::Truncated)?;
+        let end = wire_length
+            .checked_sub(fcs_len)
+            .ok_or(ParseError::Truncated)?;
+        let frame = Frame::parse(
+            bytes
+                .get(self.length..end.min(bytes.len()))
+                .ok_or(ParseError::Truncated)?,
+        )?;
+        let header_len = if self.flags & 0x20 != 0 {
+            frame.header_len.next_multiple_of(4)
+        } else {
+            frame.header_len
+        };
+        let body_bytes_present = frame_length > header_len + fcs_len;
+        Ok(Packet {
+            frame,
+            radio: self,
+            frame_length,
+            body_bytes_present,
+        })
     }
-    let tsft = if first & 1 == 0 {
-        None
-    } else {
-        let offset = offset.next_multiple_of(8);
-        Some(u64::from_le_bytes(
-            radio.get(offset..offset + 8)?.try_into().ok()?,
-        ))
-    };
-    let mut field = if tsft.is_some() {
-        offset.next_multiple_of(8) + 8
-    } else {
-        offset
-    };
-    for bit in [1, 2] {
-        if first & (1 << bit) != 0 {
-            radio.get(field)?;
-            field += 1;
-        }
+}
+
+// Bytes missing inside the declared Radiotap region are malformed. A region
+// extending past the available packet is classified separately as truncated.
+fn read_field<const N: usize>(radio: &[u8], offset: &mut usize) -> Result<[u8; N], ParseError> {
+    let bytes = radio
+        .get(*offset..*offset + N)
+        .ok_or(ParseError::Malformed)?;
+    *offset += N;
+    Ok(bytes.try_into().unwrap())
+}
+
+struct Packet {
+    frame: Frame,
+    radio: Radiotap,
+    frame_length: usize,
+    body_bytes_present: bool,
+}
+
+impl Packet {
+    fn sample(&self) -> Value {
+        let frame = self.frame;
+        json!({
+            "link_type": "IEEE802_11_RADIOTAP",
+            "radiotap_fixed_header_and_selected_fields_valid": true,
+            "radiotap_length": self.radio.length,
+            "frame_length": self.frame_length,
+            "matched_transmitter": true,
+            "frequency_mhz": self.radio.frequency_mhz,
+            "signal_dbm": self.radio.signal_dbm,
+            "tsft_us": self.radio.tsft,
+            "bad_fcs_reported": self.radio.flags & 0x40 != 0,
+            "frame_type": frame.kind,
+            "frame_subtype": frame.subtype,
+            "subtype_name": frame::subtype_name(frame.kind, frame.subtype),
+            "protected": frame.protected,
+            "to_ds": frame.to_ds,
+            "from_ds": frame.from_ds,
+            "receiver_is_group": frame.receiver[0] & 1 != 0,
+            "source_address_present": frame.source.is_some(),
+            "destination_address_present": frame.destination.is_some(),
+            "bssid_present": frame.bssid.is_some(),
+            "payload_capable_subtype": frame.payload_capable(),
+            "body_bytes_present": self.body_bytes_present,
+        })
     }
-    let frequency_mhz = if first & (1 << 3) != 0 {
-        field = field.next_multiple_of(2);
-        let channel = radio.get(field..field + 4)?;
-        field += 4;
-        Some(u16::from_le_bytes([channel[0], channel[1]]))
-    } else {
-        None
-    };
-    if first & (1 << 4) != 0 {
-        field = field.next_multiple_of(2);
-        radio.get(field..field + 2)?;
-        field += 2;
-    }
-    let signal_dbm = if first & (1 << 5) != 0 {
-        Some(*radio.get(field)? as i8)
-    } else {
-        None
-    };
-    Some(json!({
-        "link_type": "IEEE802_11_RADIOTAP",
-        "radiotap_fixed_header_and_selected_fields_valid": true,
-        "radiotap_length": length,
-        "frame_length": wire_length.checked_sub(length)?,
-        "matched_transmitter": true,
-        "frequency_mhz": frequency_mhz,
-        "signal_dbm": signal_dbm,
-        "tsft_us": tsft,
-        "frame_type": frame_type,
-        "frame_subtype": frame[0] >> 4,
-    }))
 }

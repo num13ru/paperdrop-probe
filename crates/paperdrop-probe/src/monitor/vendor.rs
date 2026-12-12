@@ -31,7 +31,7 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     let channel = radio.channel.unwrap_or(36).to_string();
     let system = crate::linux::system();
     let socket_ok = system["sockets"]["af_packet_raw"]["status"] == "exercised";
-    let mut report = json!({"schema_version": 1, "preflight": radio.summary(), "outcome": "preflight_only",
+    let mut report = json!({"schema_version": 2, "preflight": radio.summary(), "outcome": "preflight_only",
         "monitor_request_attempted": false, "baseline_complete": baseline_complete,
         "recovery_marker_present": recovery_pending, "system": system,
         "enable_dry_run": crate::monitor_abi::dry_run(&["enable", &channel, "20"]).ok(),
@@ -41,13 +41,13 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
     if args.is_empty() {
         return Ok(report);
     }
-    let [channel, "20MHz", transmitter, peer] = args else {
+    let [channel, "20MHz", transmitters, peer] = args else {
         return Err(io::Error::other(
-            "Expected CHANNEL 20MHz OWNED_TRANSMITTER_MAC PEER_IPV4",
+            "Expected CHANNEL 20MHz OWNED_TRANSMITTER_MAC[,OWNED_TRANSMITTER_MAC...] PEER_IPV4",
         ));
     };
     let channel = channel.parse::<u8>().map_err(io::Error::other)?;
-    let transmitter = capture::parse_mac(transmitter)?;
+    let transmitters = capture::parse_transmitters(transmitters)?;
     let peer = peer.parse::<Ipv4Addr>().map_err(io::Error::other)?;
     if peer.is_unspecified() || peer.is_loopback() || peer.is_broadcast() || peer.is_multicast() {
         return Err(io::Error::other(
@@ -119,7 +119,9 @@ pub fn run(directory: &Path, args: &[&str]) -> io::Result<Value> {
         let capture =
             wait_for_monitor(false, &mut first_seen, &mut progress).and_then(|interface| {
                 match interface {
-                    Some(interface) => collect(&directory, &interface, transmitter, &mut progress),
+                    Some(interface) => {
+                        collect(&directory, &interface, &transmitters, &mut progress)
+                    }
                     None => Ok(json!({"status": "monitor_interface_unconfirmed"})),
                 }
             });
@@ -514,7 +516,7 @@ fn wait_for_monitor(
 fn collect(
     directory: &Path,
     interface: &str,
-    transmitter: [u8; 6],
+    transmitters: &[[u8; 6]],
     progress: &mut fs::File,
 ) -> io::Result<Value> {
     query(
@@ -533,37 +535,34 @@ fn collect(
         );
     }
     let start = Instant::now();
-    let mut counts = BTreeMap::new();
-    let mut samples = BTreeMap::<u64, Vec<Value>>::new();
-    let mut timing = Vec::<(u32, u128)>::new();
-    capture::observe(interface, transmitter, |mut frame| {
-        let kind = frame["frame_type"].as_u64().unwrap();
-        *counts.entry(kind).or_insert(0_u32) += 1;
-        let now = start.elapsed().as_micros();
-        if timing.len() < 64
-            && let Some(tsft) = frame["tsft_us"]
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-        {
-            timing.push((tsft, now));
+    let mut coverage = capture::Coverage::new(transmitters);
+    let observation = capture::observe(interface, |packet, wire_length| {
+        coverage.record(packet, wire_length, start.elapsed().as_micros());
+        false
+    });
+    let mut report = coverage.summary();
+    report["status"] = json!(match &observation {
+        Err(_) => "capture_failed",
+        Ok(_) if interrupted() => "capture_interrupted",
+        Ok(_) => "capture_finished",
+    });
+    match observation {
+        Ok(stats) => {
+            report["packet_socket_statistics"] = json!(
+                stats.map(|stats| { json!({"packets": stats.packets, "drops": stats.drops}) })
+            );
         }
-        let selected = samples.entry(kind).or_default();
-        if selected.len() < 8 {
-            frame["elapsed_us"] = json!(now);
-            selected.push(frame);
+        Err(error) => {
+            report["error"] = json!(error.to_string());
+            report["errno"] = json!(error.raw_os_error());
         }
-        counts.len() == 2 && timing.len() >= 3 && now >= 1_000_000
-    })?;
-    let nonzero_deltas = timing
-        .windows(2)
-        .filter(|pair| pair[1].0.wrapping_sub(pair[0].0) != 0)
-        .count();
-    let timing_pairs: Vec<_> = timing.windows(2).map(|pair| json!({"tsft_delta_mod_u32": pair[1].0.wrapping_sub(pair[0].0), "host_delta_us": pair[1].1 - pair[0].1})).collect();
-    Ok(
-        json!({"status": "capture_finished", "interface": interface, "hardware_type": 803, "ready_unix_ms": ready_unix_ms, "elapsed_ms": start.elapsed().as_millis(),
-        "management_frames": counts.get(&0).copied().unwrap_or(0), "data_frames": counts.get(&2).copied().unwrap_or(0),
-        "metadata_samples_by_frame_type": samples, "timing_samples": timing.len(), "nonzero_tsft_deltas": nonzero_deltas, "timing_pairs": timing_pairs}),
-    )
+    }
+    report["interface"] = json!(interface);
+    report["hardware_type"] = json!(803);
+    report["ready_unix_ms"] = json!(ready_unix_ms);
+    report["ended_unix_ms"] = json!(unix_ms());
+    report["elapsed_ms"] = json!(start.elapsed().as_millis());
+    Ok(report)
 }
 
 fn peer_works(directory: &Path, phase: &str, peer: Ipv4Addr, cleanup: bool) -> io::Result<bool> {

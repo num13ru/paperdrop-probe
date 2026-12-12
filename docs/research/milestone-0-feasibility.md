@@ -7,7 +7,7 @@
 | Capability | Advertised | Tested | Verified | Evidence and classification |
 | --- | --- | --- | --- | --- |
 | Stock `nl80211` monitor mode | Omitted | Yes | Rejected | `UNSUPPORTED` through stock `nl80211` on the tested firmware. `iw` returned `Operation not supported (-95)` |
-| Raw frame reception | Unknown through stock `nl80211` | Yes, vendor path | 802.11 data-type RX | `VERIFIED` for Null Data on channel 6. Management and payload-bearing data RX remain `INCONCLUSIVE`. [Vendor RX result](pw6-vendor-monitor-rx-results.md#active-experiment-on-channel-6-2026-12-12) |
+| Raw frame reception | Unknown through stock `nl80211` | Yes, vendor path | Data, QoS Data, Null Data, and QoS Null RX | `VERIFIED` on channel 6, including protected QoS Data with body bytes from the owned Mac. The installed host monitor path filters management and control before Radiotap delivery. [RX coverage and filtering](pw6-rx-coverage.md#readiness-and-active-result) |
 | Management frame transmission | `frame` command and types listed | No | No | `ADVERTISED_ONLY` · Kernel command and frame type listing, no over-the-air evidence |
 | Data frame transmission | Unknown | No | No | `NOT_TESTED` · Await prior gate, approval and independent receiver |
 | Radiotap support | Unknown through stock `nl80211` | Yes, vendor path | Type 803, selected metadata, and TSFT progression | `VERIFIED` for sampled fields on channel 6. Signal accuracy remains `INCONCLUSIVE`. [Vendor RX result](pw6-vendor-monitor-rx-results.md#active-experiment-on-channel-6-2026-12-12) |
@@ -38,3 +38,5 @@ Phase 0.6 identified a separate firmware-dependent Radiotap receive path in the 
 Phase 0.7 recovered the target-specific WEXT enable and disable requests offline. It identified a host monitor flag that can change before firmware completion. Phase 0.8 verified the runner over MTP. [ABI evidence](pw6-vendor-monitor-abi.md) · [Phase 0.8 runbook](pw6-vendor-monitor-rx.md)
 
 Phase 0.8.1 is **VENDOR_MONITOR_PARTIALLY_VERIFIED**. The single approved channel 6 HT20 run verified activation, Radiotap data-type RX, TSFT progression, deactivation, and managed Wi-Fi recovery on the tested PW6. The eight retained samples were Null Data. Management RX and payload-bearing data RX remain unverified. [Readiness and experiment matrix](pw6-vendor-monitor-rx-results.md)
+
+Phase 0.8.2 is **RX_COVERAGE_PARTIALLY_VERIFIED**. The fingerprinted host driver has a data-only gate before Radiotap construction. The controlled HTTP run returned 343 decoded packets, including 241 protected QoS Data frames with body bytes from the Mac, and zero management or control frames before ownership filtering. The monitor interface was removed and managed Wi-Fi recovery was verified. Independent over-the-air evidence of the missing frame categories remains unavailable. [RX coverage and filtering](pw6-rx-coverage.md)

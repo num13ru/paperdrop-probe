@@ -7,6 +7,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod monitor;
 mod monitor_abi;
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "monitor/capture.rs"]
+mod monitor_capture_tests;
 #[cfg(any(target_os = "linux", test))]
 mod netlink;
 #[cfg(all(
@@ -30,7 +33,7 @@ enum Command {
     Report,
 }
 
-const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]\n       paperdrop-probe wifi monitor-abi-dry-run <enable|disable> CHANNEL WIDTH [above|below]\n       paperdrop-probe wifi monitor-abi-dry-run decode KERNEL_STATUS RETURNED_LENGTH [RESPONSE]\n       paperdrop-probe wifi vendor-monitor-rx RUN_DIRECTORY [CHANNEL 20MHz OWNED_TRANSMITTER_MAC PEER_IPV4]";
+const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]\n       paperdrop-probe wifi monitor-abi-dry-run <enable|disable> CHANNEL WIDTH [above|below]\n       paperdrop-probe wifi monitor-abi-dry-run decode KERNEL_STATUS RETURNED_LENGTH [RESPONSE]\n       paperdrop-probe wifi vendor-monitor-rx RUN_DIRECTORY [CHANNEL 20MHz OWNED_TRANSMITTER_MAC[,OWNED_TRANSMITTER_MAC...] PEER_IPV4]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
