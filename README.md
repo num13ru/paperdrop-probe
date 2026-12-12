@@ -78,6 +78,14 @@ The probe reads module metadata, wireless declarations and available diagnostic 
 
 ## Verify on the host
 
+Phase 0.7's `wifi monitor-abi-dry-run` works on the host and the Kindle build. It prints a proposed ARM32 WEXT request with a zero address placeholder and never submits it. The optional `decode` form interprets sample response bytes without opening a socket. [PW6 ABI and recovery findings](docs/research/pw6-vendor-monitor-abi.md)
+
+```sh
+nix develop -c cargo run --locked -- wifi monitor-abi-dry-run enable 6 20
+nix develop -c cargo run --locked -- wifi monitor-abi-dry-run disable 6 20
+nix develop -c cargo run --locked -- wifi monitor-abi-dry-run decode 0 1
+```
+
 ```sh
 nix develop -c cargo fmt --all -- --check
 nix develop -c cargo test --locked

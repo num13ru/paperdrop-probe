@@ -43,3 +43,5 @@ Amazon's matching kernel source narrows the cause of the standard failure. Its `
 5. **Alternative native transport.** Public Wi-Fi Aware and Quick Share material has yet to identify an AirDrop-compatible transport usable with the PW6's exposed interfaces.
 
 No active follow-up meets the evidence and documentation gate yet. [Transport references](pw6-vendor-wireless-references.md)
+
+Phase 0.7 identified the live WEXT `driver` declaration as the best-correlated route to the private parser. The unresolved gate is recovery after driver or firmware failure. Live vendor activation, timing and raw data TX remain open. [Phase 0.7 ABI](pw6-vendor-monitor-abi.md)

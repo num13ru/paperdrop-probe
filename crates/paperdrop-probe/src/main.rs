@@ -6,6 +6,7 @@ mod driver;
 mod linux;
 #[cfg(target_os = "linux")]
 mod monitor;
+mod monitor_abi;
 #[cfg(any(target_os = "linux", test))]
 mod netlink;
 
@@ -18,14 +19,16 @@ enum Command {
     Report,
 }
 
-const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]";
+const USAGE: &str = "Usage: paperdrop-probe <system|wifi capabilities|wifi interfaces|network ipv6|network tun|report>\n       paperdrop-probe wifi monitor-test RUN_DIRECTORY [OWNED_TRANSMITTER_MAC]\n       paperdrop-probe wifi driver-inventory [DRIVER_RUN_DIRECTORY]\n       paperdrop-probe wifi monitor-abi-dry-run <enable|disable> CHANNEL WIDTH [above|below]\n       paperdrop-probe wifi monitor-abi-dry-run decode KERNEL_STATUS RETURNED_LENGTH [RESPONSE]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words: Option<Vec<_>> = args.iter().map(|arg| arg.to_str()).collect();
     let command = match words.as_deref() {
         Some(["--help" | "-h"]) => {
-            println!("{USAGE}\nOutputs JSON. Run on Linux.");
+            println!(
+                "{USAGE}\nOutputs JSON. Device diagnostics require Linux. The ABI dry-run also runs on the host."
+            );
             return ExitCode::SUCCESS;
         }
         Some(["system"]) => Command::System,
@@ -33,6 +36,15 @@ fn main() -> ExitCode {
         Some(["wifi", "interfaces"]) => Command::WifiInterfaces,
         Some(["wifi", "driver-inventory"]) => return run_driver(None),
         Some(["wifi", "driver-inventory", directory]) => return run_driver(Some(directory)),
+        Some(["wifi", "monitor-abi-dry-run", args @ ..]) => {
+            return match monitor_abi::dry_run(args) {
+                Ok(report) => write_report(&report),
+                Err(error) => {
+                    eprintln!("{error}\n{USAGE}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Some(["wifi", "monitor-test", directory]) => return run_monitor(directory, None),
         Some(["wifi", "monitor-test", directory, transmitter]) => {
             return run_monitor(directory, Some(transmitter));
@@ -74,7 +86,6 @@ fn run_monitor(directory: &str, transmitter: Option<&str>) -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn write_report(report: &serde_json::Value) -> ExitCode {
     use std::io::{self, Write};
 
